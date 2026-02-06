@@ -98,20 +98,26 @@ AllocatorNode* allocate_new_node_large(AllocatorNode* prev_node, size_t size) {
     return new_node;
 }
 
+void free(__attribute__((unused)) void* p) {}
+
 // stack allocator
 void* malloc(size_t size) {
     if (size == 0) size = 1;
 
     size = align(size);     // TODO: alignment should change based on the value in 'size'. NOTE: align() will never go outside the buffer, per comment in align()
+    size += align(sizeof(size_t));
+
     if (info.max_single_alloc < size) {
         node = allocate_new_node_large(node, size);
         if (!node) {
             errno = ENOMEM;
             return NULL;
         }
-        void* ptr = ((uint8_t*)node + node->offset);
-        node->offset += align(size);
-        return ptr;
+        uint8_t* ptr = ((uint8_t*)node + node->offset);
+        *((size_t*)ptr) = size;
+        ptr += align(sizeof(size));
+        node->offset += size;
+        return (void*)ptr;
 
         // errno = ENOMEM;
         // fprintf(stderr, "Trying to allocate too much in a single malloc: %zu Bytes from %zu Bytes", size, info.max_single_alloc);
@@ -139,14 +145,28 @@ void* malloc(size_t size) {
     remaning_space = info.capacity_per_node - node->offset;
     assert(remaning_space >= size);
 
-    void* ptr = ((uint8_t*)node + node->offset);
-    node->offset += align(size);
 
-    return ptr;
+    uint8_t* ptr = ((uint8_t*)node + node->offset);
+    *((size_t*)ptr) = size;
+    ptr += align(sizeof(size));
+    node->offset += size;
+
+    return (void*)ptr;
 
 }
 
-void free(__attribute__((unused)) void* p) {}
+void* realloc(void* p, size_t size) {
+    if (!p) {
+        return malloc(size);
+    }
+
+    if (size == 0) {
+        free(p);
+        return NULL;
+    }
+
+    return malloc(size);
+}
 
 void __attribute__((destructor)) malloc_destroy() {
     AllocatorNode* current_node = node;
@@ -155,12 +175,4 @@ void __attribute__((destructor)) malloc_destroy() {
         munmap(current_node, current_node->is_large ? current_node->large_capacity : info.capacity_per_node);
         current_node = prev_node;
     }
-}
-
-int main() {
-    uint8_t* buffer = malloc(200);
-    buffer[0] = 10;
-    
-
-    return 0;
 }
