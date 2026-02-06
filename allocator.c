@@ -3,11 +3,11 @@
 #include <stddef.h>
 #include <unistd.h>
 #include <errno.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <assert.h>
 #include <stdalign.h>
 #include <stdbool.h>
+#include <string.h>
 
 #define IS_POWER_OF_TWO(val) ((val > 0) && ((val & (val - 1)) == 0))
 
@@ -43,20 +43,20 @@ void __attribute__((constructor)) malloc_init() {
     errno = 0;
     long page_size = sysconf(_SC_PAGE_SIZE);
     if (page_size == -1) {
-        if (errno != 0) perror("sysconf(_SC_PAGE_SIZE)");
-        else fprintf(stderr, "_SC_PAGE_SIZE is not supported by the system");
+        // if (errno != 0) perror("sysconf(_SC_PAGE_SIZE)");
+        // else fprintf(stderr, "_SC_PAGE_SIZE is not supported by the system");
         exit(EXIT_FAILURE);
     }
 
     info.page_size = page_size;
     if (!IS_POWER_OF_TWO(info.page_size) || info.page_size <= ALIGNMENT) {
-        fprintf(stderr, "The page size has to be a power of 2 and larger than ALIGNMENT");
+        // fprintf(stderr, "The page size has to be a power of 2 and larger than ALIGNMENT");
         exit(EXIT_FAILURE);
     }
 
     info.capacity_per_node = PAGES_PER_NODE * info.page_size;
     if (info.capacity_per_node < align(sizeof(AllocatorNode))) {
-        fprintf(stderr, "Too few pages are given to each node");
+        // fprintf(stderr, "Too few pages are given to each node");
         exit(EXIT_FAILURE);
     }
 
@@ -67,7 +67,7 @@ AllocatorNode* allocate_new_node(AllocatorNode* prev_node) {
     errno = 0;
     uint8_t* buffer = (uint8_t*)mmap(NULL, info.capacity_per_node, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (buffer == MAP_FAILED) {
-        perror("mmap()");
+        // perror("mmap()");
         return NULL;
     }
     AllocatorNode* new_node = (AllocatorNode*)buffer;
@@ -85,7 +85,7 @@ AllocatorNode* allocate_new_node_large(AllocatorNode* prev_node, size_t size) {
     errno = 0;
     uint8_t* buffer = (uint8_t*)mmap(NULL, allocate_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (buffer == MAP_FAILED) {
-        perror("mmap()");
+        // perror("mmap()");
         return NULL;
     }
     AllocatorNode* new_node = (AllocatorNode*)buffer;
@@ -165,14 +165,40 @@ void* realloc(void* p, size_t size) {
         return NULL;
     }
 
-    return malloc(size);
+    size_t* old_size = (size_t*)((uint8_t*)p) - align(sizeof(size_t));
+    void* new_p = malloc(size);
+    if (!new_p) {
+        return NULL;
+    }
+    size_t old_data_size = *old_size - align(sizeof(size_t));
+    size_t len_to_copy = old_data_size > size ? size : old_data_size;
+    memcpy(new_p, p, len_to_copy);
+    free(p);
+    return new_p;
 }
 
-void __attribute__((destructor)) malloc_destroy() {
-    AllocatorNode* current_node = node;
-    while (current_node) {
-        AllocatorNode* prev_node = current_node->prev_node;
-        munmap(current_node, current_node->is_large ? current_node->large_capacity : info.capacity_per_node);
-        current_node = prev_node;
+void* calloc(size_t n, size_t size) {
+    if (n != 0 && size > SIZE_MAX / n) {
+        errno = ENOMEM;
+        return NULL;
     }
+
+    size_t total_size = n * size;
+
+    void* ptr = malloc(total_size);
+    if (!ptr) {
+        return NULL;
+    }
+
+    memset(ptr, 0, total_size);
+    return ptr;
 }
+
+// void __attribute__((destructor)) malloc_destroy() {
+//     AllocatorNode* current_node = node;
+//     while (current_node) {
+//         AllocatorNode* prev_node = current_node->prev_node;
+//         munmap(current_node, current_node->is_large ? current_node->large_capacity : info.capacity_per_node);
+//         current_node = prev_node;
+//     }
+// }
