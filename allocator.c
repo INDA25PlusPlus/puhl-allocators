@@ -110,6 +110,7 @@ void* malloc(size_t size) {
             return NULL;
         }
         void* ptr = ((uint8_t*)node + node->offset);
+        node->offset += align(size);
         return ptr;
 
         // errno = ENOMEM;
