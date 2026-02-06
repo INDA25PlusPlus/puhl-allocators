@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <assert.h>
 #include <stdalign.h>
+#include <stdbool.h>
 
 #define IS_POWER_OF_TWO(val) ((val > 0) && ((val & (val - 1)) == 0))
 
@@ -30,6 +31,9 @@ typedef struct AllocatorNode {
     struct AllocatorNode* prev_node;
     // uint8_t* buffer;
     size_t offset;
+
+    bool is_large;
+    size_t large_capacity; 
 } AllocatorNode;
 
 AllocatorInfo info;
@@ -70,6 +74,26 @@ AllocatorNode* allocate_new_node(AllocatorNode* prev_node) {
     new_node->prev_node = prev_node;
     // new_node->buffer = buffer;
     new_node->offset = align(sizeof(AllocatorNode));
+    new_node->is_large = false;
+
+    return new_node;
+}
+
+AllocatorNode* allocate_new_node_large(AllocatorNode* prev_node, size_t size) {
+    size_t allocate_size = align(sizeof(AllocatorNode)) + size;
+
+    errno = 0;
+    uint8_t* buffer = (uint8_t*)mmap(NULL, allocate_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (buffer == MAP_FAILED) {
+        perror("mmap()");
+        return NULL;
+    }
+    AllocatorNode* new_node = (AllocatorNode*)buffer;
+    new_node->prev_node = prev_node;
+    // new_node->buffer = buffer;
+    new_node->offset = align(sizeof(AllocatorNode));
+    new_node->is_large = true;
+    new_node->large_capacity = allocate_size;
 
     return new_node;
 }
@@ -78,15 +102,23 @@ AllocatorNode* allocate_new_node(AllocatorNode* prev_node) {
 void* malloc(size_t size) {
     if (size == 0) size = 1;
 
-    size = align(size);     // TODO: alignment should change based on the value in 'size'. align() will never go outside the buffer, per comment in align()
+    size = align(size);     // TODO: alignment should change based on the value in 'size'. NOTE: align() will never go outside the buffer, per comment in align()
     if (info.max_single_alloc < size) {
-        errno = ENOMEM;
-        fprintf(stderr, "Trying to allocate too much in a single malloc: %zu Bytes from %zu Bytes", size, info.max_single_alloc);
-        // exit(EXIT_FAILURE);
-        return NULL;
+        node = allocate_new_node_large(node, size);
+        if (!node) {
+            errno = ENOMEM;
+            return NULL;
+        }
+        void* ptr = ((uint8_t*)node + node->offset);
+        return ptr;
+
+        // errno = ENOMEM;
+        // fprintf(stderr, "Trying to allocate too much in a single malloc: %zu Bytes from %zu Bytes", size, info.max_single_alloc);
+        // // exit(EXIT_FAILURE);
+        // return NULL;
     }
 
-    if (!node) {
+    if (!node || node->is_large) {
         node = allocate_new_node(node);
         if (!node) {
             errno = ENOMEM;
@@ -119,7 +151,7 @@ void __attribute__((destructor)) malloc_destroy() {
     AllocatorNode* current_node = node;
     while (current_node) {
         AllocatorNode* prev_node = current_node->prev_node;
-        munmap(current_node, info.capacity_per_node);
+        munmap(current_node, current_node->is_large ? current_node->large_capacity : info.capacity_per_node);
         current_node = prev_node;
     }
 }
