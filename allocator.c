@@ -16,8 +16,8 @@
 #define PAGES_PER_NODE (32)
 #define ALIGNMENT (sizeof(max_align_t))     // has to be a positive power of two
 
-#define POOL_ELEMENT_SIZE 8
-#define POOL_SIZE (sizeof(uintptr_t) * 8)
+#define POOL_ELEMENT_SIZE (sizeof(max_align_t))
+#define POOL_SIZE (sizeof(uintptr_t) * POOL_ELEMENT_SIZE)
 
 static_assert(IS_POWER_OF_TWO(ALIGNMENT), "Alignment has to be a positive power of 2");
 
