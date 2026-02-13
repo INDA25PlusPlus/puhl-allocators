@@ -1,3 +1,4 @@
+// NOTE: No multithread support
 #include <sys/mman.h>
 #include <stdint.h>
 #include <stddef.h>
@@ -8,11 +9,15 @@
 #include <stdalign.h>
 #include <stdbool.h>
 #include <string.h>
+#include <math.h>
 
 #define IS_POWER_OF_TWO(val) ((val > 0) && ((val & (val - 1)) == 0))
 
 #define PAGES_PER_NODE (32)
 #define ALIGNMENT (sizeof(max_align_t))     // has to be a positive power of two
+
+#define POOL_ELEMENT_SIZE 8
+#define POOL_SIZE (sizeof(uintptr_t) * 8)
 
 static_assert(IS_POWER_OF_TWO(ALIGNMENT), "Alignment has to be a positive power of 2");
 
@@ -20,6 +25,11 @@ size_t align(size_t ptr) {
     return (ptr + ALIGNMENT - 1) & ~(ALIGNMENT - 1);
     // IMPORTANT: assume page size of power of 2 and aligntment is a smaller power of 2, otherwise this might overflow the buffer
 }
+
+typedef struct {
+    uintptr_t bitmask;
+    uint8_t memory[POOL_SIZE * POOL_ELEMENT_SIZE];
+} PoolInfo;
 
 typedef struct {
     size_t page_size;
@@ -31,13 +41,14 @@ typedef struct AllocatorNode {
     struct AllocatorNode* prev_node;
     // uint8_t* buffer;
     size_t offset;
-
-    bool is_large;
     size_t large_capacity; 
+    bool is_pool;
+    bool is_large;
 } AllocatorNode;
 
 AllocatorInfo info;
 AllocatorNode* node = NULL;
+PoolInfo pool_info;
 
 void __attribute__((constructor)) malloc_init() {
     errno = 0;
@@ -61,6 +72,7 @@ void __attribute__((constructor)) malloc_init() {
     }
 
     info.max_single_alloc = info.capacity_per_node - align(sizeof(AllocatorNode));
+    pool_info.bitmask = 0;
 }
 
 AllocatorNode* allocate_new_node(AllocatorNode* prev_node) {
@@ -98,11 +110,41 @@ AllocatorNode* allocate_new_node_large(AllocatorNode* prev_node, size_t size) {
     return new_node;
 }
 
-void free(__attribute__((unused)) void* p) {}
+bool is_pool_full() {
+    return (pool_info.bitmask + 1) == 0;
+}
+
+void* pool_allocation() {
+    // Assumes is_pool_full() has returned false
+    // 'pool_info.bitmask + 1' will set the first empty from the right, and clear the other bits to the right ex. 101 0111 -> 101 1000
+    // '& ~pool_info.bitmask': Inverting the bitmask, now only the new set bit will overlap; we can now 'and' them with each other
+    uintptr_t bitset_pos = (pool_info.bitmask + 1) & ~pool_info.bitmask;
+    pool_info.bitmask |= bitset_pos;
+
+    size_t pos = 0;
+    while (bitset_pos >>= 1) ++pos;
+
+    return pool_info.memory + POOL_ELEMENT_SIZE * pos;
+}
+
+void free(__attribute__((unused)) void* p) {
+    // TODO: add deallocation of large nodes
+    uint8_t* mem_p = p;
+
+    // Unallocate pool element
+    if (mem_p < pool_info.memory || mem_p >= pool_info.memory + (POOL_ELEMENT_SIZE * POOL_SIZE)) return;
+
+    size_t offset = (mem_p - pool_info.memory) / POOL_ELEMENT_SIZE;
+    uintptr_t bitset_offset = ((uintptr_t)1) << offset;
+    pool_info.bitmask &= ~bitset_offset;
+}
 
 // stack allocator
 void* malloc(size_t size) {
     if (size == 0) size = 1;
+    if (size == POOL_ELEMENT_SIZE && !is_pool_full()) {
+        return pool_allocation();
+    }
 
     size = align(size);     // TODO: alignment should change based on the value in 'size'. NOTE: align() will never go outside the buffer, per comment in align()
     size += align(sizeof(size_t));
@@ -194,11 +236,11 @@ void* calloc(size_t n, size_t size) {
     return ptr;
 }
 
-// void __attribute__((destructor)) malloc_destroy() {
-//     AllocatorNode* current_node = node;
-//     while (current_node) {
-//         AllocatorNode* prev_node = current_node->prev_node;
-//         munmap(current_node, current_node->is_large ? current_node->large_capacity : info.capacity_per_node);
-//         current_node = prev_node;
-//     }
-// }
+void __attribute__((destructor)) malloc_destroy() {
+    AllocatorNode* current_node = node;
+    while (current_node) {
+        AllocatorNode* prev_node = current_node->prev_node;
+        munmap(current_node, current_node->is_large ? current_node->large_capacity : info.capacity_per_node);
+        current_node = prev_node;
+    }
+}
